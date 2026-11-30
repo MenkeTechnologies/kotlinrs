@@ -436,9 +436,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fusevm"
-version = "0.26.10"
+version = "0.26.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e8f11425d704c63ac07dd6085f61d2b6b6280026064e5e79a0a198a357dc5a"
+checksum = "9a338d9c5722a1beaf19f7a007f0938549948df223b6f146ea382652aadb5ebc"
 dependencies = [
  "base64",
  "bincode",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "kotlinrs"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "fancy-regex",
  "fusevm",
