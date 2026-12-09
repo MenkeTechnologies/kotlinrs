@@ -607,6 +607,12 @@ pub struct ClassDecl {
     /// construction site passes; see `crate::compiler`'s
     /// `capture_object_locals`. Empty for every declared class.
     pub captures: Vec<ObjCapture>,
+    /// A LOCAL class (declared inside a function body): its position in the
+    /// sequence object expressions are numbered from, so the capture pass
+    /// orders both kinds of hoisted class outermost first. A local class
+    /// closes over the enclosing function's locals exactly as an object
+    /// expression does. `None` for every top-level and member class.
+    pub local_seq: Option<usize>,
     pub line: u32,
 }
 
@@ -618,6 +624,10 @@ pub struct ClassDecl {
 pub struct ObjCapture {
     pub name: String,
     pub shared: bool,
+    /// The name is a local `fun` of the construction site rather than a
+    /// value, so the site passes a reference to it (`::name`) and the class
+    /// calls it through the hidden property.
+    pub is_fun: bool,
 }
 
 /// The field an `inner class` instance keeps its enclosing instance in. `$`

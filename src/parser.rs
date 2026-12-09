@@ -176,6 +176,15 @@ fn invocable(e: &Expr) -> bool {
 /// The coarse type of one function-type parameter: a lone identifier reads as
 /// its named type, anything more (generic, nullable, nested function) is
 /// `Unknown`.
+/// The next number in the sequence hoisted object expressions and local
+/// classes share. An object expression is named `<anonymous>$N` from it; a
+/// local class records it as [`ClassDecl::local_seq`]. A class nested in
+/// another one's body always draws after it.
+fn next_hoist_seq() -> usize {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// What the JVM zero-fills a slot of type `ty` with: `null` for a nullable or
 /// reference type, `0`, `0.0`, `false` or `\u0000` for a primitive one.
 fn zero_fill(ty: Type, nullable: bool) -> Expr {
@@ -1165,6 +1174,26 @@ impl Parser {
 
     /// True when the parser is positioned on a declaration keyword — `fun`,
     /// `class`, `data`, `object`, or the soft keyword `interface`.
+    /// Whether the run of modifier words at the cursor is followed by a class
+    /// declaration (`open class`, `abstract data class`, `sealed interface`).
+    /// Modifiers are soft keywords, so a run that ends anywhere else leaves the
+    /// words as the ordinary identifiers they then are.
+    fn modified_local_class(&self) -> bool {
+        let mut j = 0;
+        while matches!(self.peek_at(j), Tok::Ident(w) if is_modifier_word(w)) {
+            j += 1;
+        }
+        match self.peek_at(j) {
+            Tok::Class => true,
+            Tok::Data => matches!(self.peek_at(j + 1), Tok::Class),
+            Tok::Ident(w) => {
+                w == "interface"
+                    || ((w == "enum" || w == "value") && matches!(self.peek_at(j + 1), Tok::Class))
+            }
+            _ => false,
+        }
+    }
+
     fn at_decl_kw(&self) -> bool {
         matches!(self.peek(), Tok::Fun | Tok::Class | Tok::Object)
             || (self.at(&Tok::Data) && matches!(self.peek_at(1), Tok::Class | Tok::Object))
@@ -2110,6 +2139,7 @@ impl Parser {
             is_data,
             inner_of: None,
             captures: Vec::new(),
+            local_seq: None,
             is_object,
             is_interface,
             is_abstract,
@@ -2230,6 +2260,7 @@ impl Parser {
                 companion_alias: None,
                 inner_of: None,
                 captures: Vec::new(),
+                local_seq: None,
                 // An `enum class` cannot declare type parameters.
                 type_params: Vec::new(),
                 params: Vec::new(),
@@ -2320,6 +2351,7 @@ impl Parser {
                         companion_alias: None,
                         inner_of: None,
                         captures: Vec::new(),
+                        local_seq: None,
                         type_params: Vec::new(),
                         params: Vec::new(),
                         obj_props: Vec::new(),
@@ -3950,25 +3982,43 @@ impl Parser {
             // the same drain an `enum` entry's subclass uses. The declaration
             // itself produces no code, so the statement is an empty one.
             //
-            // The one thing hoisting loses is CAPTURE: Kotlin's local class may
-            // close over the enclosing function's locals, and a hoisted one
-            // cannot see them. That fails loudly — the name is an
-            // `unresolved reference` when the class body is compiled — rather
-            // than silently reading something else, unless a top-level property
-            // of the same name exists.
+            // Hoisting would lose CAPTURE — Kotlin's local class closes over
+            // the enclosing function's locals — so a local CLASS takes a number
+            // from the object-expression sequence BEFORE its body is parsed
+            // (a class nested in it then numbers after it), and the compiler's
+            // `capture_object_locals` threads what it closes over through
+            // hidden constructor properties, as it does for an object
+            // expression.
             // `object : T { … }` / `object { … }` with no name is an object
             // EXPRESSION in statement position (a lambda's result, typically),
             // so it falls through to the expression statement below.
+            // `open class` / `abstract class` / `sealed class` as a LOCAL
+            // declaration: the modifiers are consumed here and handed to the
+            // declaration, so the class keeps the openness its subclasses need.
+            Tok::Ident(w) if is_modifier_word(w) && self.modified_local_class() => {
+                let mods = self.modifiers();
+                let is_class = matches!(self.peek(), Tok::Class)
+                    || (self.at(&Tok::Data) && matches!(self.peek_at(1), Tok::Class));
+                let seq = is_class.then(next_hoist_seq);
+                let mut decl = self.class_decl_mods(mods, None, None)?;
+                decl.local_seq = seq;
+                self.pending_classes.push(decl);
+                StmtKind::Empty
+            }
             Tok::Class | Tok::Object
                 if !(matches!(self.peek(), Tok::Object)
                     && matches!(self.peek_at(1), Tok::Colon | Tok::LBrace)) =>
             {
-                let decl = self.class_decl()?;
+                let seq = matches!(self.peek(), Tok::Class).then(next_hoist_seq);
+                let mut decl = self.class_decl()?;
+                decl.local_seq = seq;
                 self.pending_classes.push(decl);
                 StmtKind::Empty
             }
             Tok::Data if matches!(self.peek_at(1), Tok::Class | Tok::Object) => {
-                let decl = self.class_decl()?;
+                let seq = matches!(self.peek_at(1), Tok::Class).then(next_hoist_seq);
+                let mut decl = self.class_decl()?;
+                decl.local_seq = seq;
                 self.pending_classes.push(decl);
                 StmtKind::Empty
             }
@@ -5569,8 +5619,7 @@ impl Parser {
             // function's locals it closes over are threaded through hidden
             // constructor properties by the compiler's `capture_object_locals`.
             Tok::Object => {
-                static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let n = next_hoist_seq();
                 let name = format!("<anonymous>${n}");
                 self.anon_object = Some(name.clone());
                 let decl = self.class_decl()?;

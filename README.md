@@ -239,8 +239,11 @@ The M0 subset, all lowered to fusevm bytecode and exercised by the test suite:
   builds a fresh instance of an anonymous class per evaluation. It closes over
   the enclosing function's locals as a lambda does: each captured name is a
   hidden constructor property, and a `var` written on either side is shared
-  through one heap cell. A LOCAL class does not capture yet; a body that tries
-  is an `unresolved reference`.
+  through one heap cell. A LOCAL class (`open`, `abstract` and `data` ones
+  included) captures the same way: its captures travel as named hidden
+  constructor arguments, through its secondary constructors and through a
+  local subclass's super call, and a local `fun` it calls is passed as a
+  callable reference.
 - **`typealias`** — plain and generic (`typealias Pred<T> = (T) -> Boolean`),
   expanded where it is written, constructor calls included.
 - **`fun interface`** — the SAM constructor `P { … }`, and a lambda or

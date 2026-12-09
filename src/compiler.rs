@@ -879,6 +879,12 @@ fn anon_seq(name: &str) -> Option<usize> {
     name.strip_prefix(ANON_OBJECT)?.parse().ok()
 }
 
+/// A hoisted class's position in the sequence object expressions and local
+/// classes share; `None` for a class declared at the top level or in a class.
+fn hoist_seq(cd: &ClassDecl) -> Option<usize> {
+    anon_seq(&cd.name).or(cd.local_seq)
+}
+
 /// One body an object expression can be constructed in: a function, a method,
 /// or a class's construction-time code (property initializers, `init` blocks,
 /// superclass arguments). `owner` is the class a method or initializer belongs
@@ -892,6 +898,21 @@ struct CaptureCtx {
     written: HashSet<String>,
     /// The object expressions constructed directly in this body.
     objects: Vec<String>,
+    /// The local `fun`s this body declares: a capture of one is passed as a
+    /// callable reference, since the name is not a value.
+    local_funs: HashSet<String>,
+}
+
+/// The local `fun`s `body` declares, at any depth.
+fn local_fun_names(body: &[Stmt]) -> HashSet<String> {
+    let out = RefCell::new(HashSet::new());
+    stmt_any(body, &|k| {
+        if let StmtKind::LocalFun(lf) = k {
+            out.borrow_mut().insert(lf.name.clone());
+        }
+        false
+    });
+    out.into_inner()
 }
 
 /// Every name `body` DECLARES — locals, loop variables, destructured names,
@@ -953,13 +974,14 @@ fn written_names(body: &[Stmt]) -> HashSet<String> {
     out.into_inner()
 }
 
-/// The object expressions `body` constructs directly (not inside another
-/// object's members, which are bodies of their own).
-fn constructed_objects(body: &[Stmt]) -> Vec<String> {
+/// The hoisted classes (`hoisted`: object expressions and local classes)
+/// `body` constructs directly (not inside another object's members, which are
+/// bodies of their own).
+fn constructed_objects(body: &[Stmt], hoisted: &HashSet<String>) -> Vec<String> {
     let out = RefCell::new(Vec::new());
     body_any(body, &|e| {
         if let Expr::Call { name, .. } = e {
-            if anon_seq(name).is_some() && !out.borrow().contains(name) {
+            if hoisted.contains(name) && !out.borrow().contains(name) {
                 out.borrow_mut().push(name.clone());
             }
         }
@@ -1006,8 +1028,8 @@ fn member_names(cd: &ClassDecl, by_name: &HashMap<&str, &ClassDecl>) -> HashSet<
     out
 }
 
-/// Let an object expression close over the locals of the function it is
-/// written in.
+/// Let an object expression — or a LOCAL class — close over the locals of the
+/// function it is written in.
 ///
 /// The parser hoists `object : T { … }` to a top-level class, so its body
 /// cannot see the enclosing frame. Kotlin's object expression captures exactly
@@ -1022,16 +1044,29 @@ fn member_names(cd: &ClassDecl, by_name: &HashMap<&str, &ClassDecl>) -> HashSet<
 /// that the construction site has in scope. An object built inside another
 /// object's member forwards what it needs through the outer object's own
 /// captures, so the inner sets are computed first.
+///
+/// A local class differs from an object expression in two ways the pass
+/// accounts for: it may be constructed in several places (its own members
+/// included, where a capture reads the hidden property of the same name), and
+/// its constructor has parameters of its own, possibly defaulted, so the
+/// captures are passed as NAMED arguments rather than appended positionally.
 fn capture_object_locals(program: &mut Program) {
     let mut anon: Vec<(usize, String)> = program
         .classes
         .iter()
-        .filter_map(|c| anon_seq(&c.name).map(|n| (n, c.name.clone())))
+        .filter_map(|c| hoist_seq(c).map(|n| (n, c.name.clone())))
         .collect();
     if anon.is_empty() {
         return;
     }
     anon.sort();
+    let hoisted: HashSet<String> = anon.iter().map(|(_, n)| n.clone()).collect();
+    let local_classes: HashSet<String> = program
+        .classes
+        .iter()
+        .filter(|c| c.local_seq.is_some())
+        .map(|c| c.name.clone())
+        .collect();
 
     // Where each object is constructed, and what that body can pass.
     let mut ctxs: Vec<CaptureCtx> = Vec::new();
@@ -1043,7 +1078,8 @@ fn capture_object_locals(program: &mut Program) {
             owner,
             available,
             written: written_names(&f.body),
-            objects: constructed_objects(&f.body),
+            objects: constructed_objects(&f.body, &hoisted),
+            local_funs: local_fun_names(&f.body),
         }
     };
     for f in &program.funs {
@@ -1075,12 +1111,40 @@ fn capture_object_locals(program: &mut Program) {
             owner: Some(cd.name.clone()),
             available,
             written: written_names(&init),
-            objects: constructed_objects(&init),
+            objects: constructed_objects(&init, &hoisted),
+            local_funs: local_fun_names(&init),
         });
     }
+    // A hoisted class and its hoisted subclasses, transitively: an `abstract`
+    // local class is never constructed itself, only through a subclass's
+    // super call, so a subclass's construction is where its captures come
+    // from too.
+    let family = |name: &str| {
+        let mut out = vec![name.to_string()];
+        let mut i = 0;
+        while i < out.len() {
+            for c in &program.classes {
+                if hoisted.contains(&c.name)
+                    && c.parents.first() == Some(&out[i])
+                    && !out.contains(&c.name)
+                {
+                    out.push(c.name.clone());
+                }
+            }
+            i += 1;
+        }
+        out
+    };
+    // The body that supplies the captures: the first one constructing the
+    // class (or a subclass of it) other than the family's own members (a local
+    // class building another instance of itself passes its own hidden
+    // properties on).
     let site_of = |name: &str| {
-        ctxs.iter()
-            .position(|c| c.objects.iter().any(|o| o == name))
+        let fam = family(name);
+        ctxs.iter().position(|c| {
+            !c.owner.as_ref().is_some_and(|o| fam.contains(o))
+                && c.objects.iter().any(|o| fam.contains(o))
+        })
     };
 
     // Bottom-up (innermost object first): what each object needs from outside
@@ -1107,16 +1171,38 @@ fn capture_object_locals(program: &mut Program) {
         local.insert("it".into());
         let mut need = referenced_names(&bodies);
         let mut wrote = written_names(&bodies);
-        for (inner, _) in anon.iter().filter(|(_, n)| {
+        for (_, inner) in anon.iter().filter(|(_, n)| {
             site_of(n).is_some_and(|s| ctxs[s].owner.as_deref() == Some(name.as_str()))
         }) {
-            let inner = format!("{ANON_OBJECT}{inner}");
-            need.extend(free.get(&inner).into_iter().flatten().cloned());
-            wrote.extend(writes.get(&inner).into_iter().flatten().cloned());
+            need.extend(free.get(inner).into_iter().flatten().cloned());
+            wrote.extend(writes.get(inner).into_iter().flatten().cloned());
         }
         need.retain(|n| !local.contains(n));
         free.insert(name.clone(), need);
         writes.insert(name.clone(), wrote);
+    }
+    // A hoisted class extending another one constructs it through its super
+    // call, so it needs — and writes — everything its superclass does. A
+    // chain of local subclasses closes in as many rounds as it is deep.
+    loop {
+        let mut changed = false;
+        for (_, name) in &anon {
+            let Some(parent) = by_name[name.as_str()]
+                .parents
+                .first()
+                .filter(|p| hoisted.contains(*p))
+            else {
+                continue;
+            };
+            for map in [&mut free, &mut writes] {
+                let add: Vec<String> = map[parent].difference(&map[name]).cloned().collect();
+                changed |= !add.is_empty();
+                map.get_mut(name).into_iter().for_each(|s| s.extend(add.iter().cloned()));
+            }
+        }
+        if !changed {
+            break;
+        }
     }
 
     // Top-down (outermost first): what each construction site can supply.
@@ -1140,6 +1226,7 @@ fn capture_object_locals(program: &mut Program) {
             .map(|n| ObjCapture {
                 name: n.clone(),
                 shared: ctx.written.contains(n) || writes[name].contains(n),
+                is_fun: ctx.local_funs.contains(n),
             })
             .collect();
         if !caps.is_empty() {
@@ -1164,23 +1251,73 @@ fn capture_object_locals(program: &mut Program) {
             }));
             cd.has_primary = true;
             cd.captures = caps.clone();
+            // A secondary constructor of a local class is called with the
+            // same named captures, so it takes them as trailing parameters
+            // and forwards them through its `this(…)`, the way an enum's
+            // secondary takes and forwards `name` and `ordinal`.
+            for sec in &mut cd.secondaries {
+                sec.params.extend(caps.iter().map(|c| Param {
+                    name: c.name.clone(),
+                    written: None,
+                    ty: Type::Unknown,
+                    class: None,
+                    default: None,
+                    vararg: None,
+                    type_args: Vec::new(),
+                    type_param_of: None,
+                    fn_recv: None,
+                }));
+                if let Some(d) = sec.deleg.as_mut().filter(|d| !d.is_super) {
+                    d.args.extend(caps.iter().map(|c| Expr::Named {
+                        name: c.name.clone(),
+                        value: Box::new(Expr::Var(c.name.clone())),
+                    }));
+                }
+            }
         }
+    }
+    // The argument one construction passes for capture `c`: the local itself,
+    // or its heap cell when the `var` is shared.
+    let capture_arg = |c: &ObjCapture, named: bool, line: u32| {
+        let v = Expr::Var(c.name.clone());
+        let v = if c.is_fun {
+            Expr::FunRef {
+                recv: None,
+                name: c.name.clone(),
+                line,
+            }
+        } else if c.shared {
+            Expr::Call {
+                name: CAPTURE_CELL.into(),
+                args: vec![v],
+                line,
+            }
+        } else {
+            v
+        };
+        if named {
+            Expr::Named {
+                name: c.name.clone(),
+                value: Box::new(v),
+            }
+        } else {
+            v
+        }
+    };
+    // A hoisted class extending a capturing one passes the superclass's
+    // captures on through its super call, out of its own hidden properties.
+    for cd in &mut program.classes {
+        let Some(caps) = cd.parents.first().and_then(|p| captures.get(p)) else {
+            continue;
+        };
+        cd.super_args
+            .extend(caps.iter().map(|c| capture_arg(c, true, cd.line)));
     }
     let pass = |e: &mut Expr| {
         if let Expr::Call { name, args, line } = e {
             if let Some(caps) = captures.get(name.as_str()) {
-                args.extend(caps.iter().map(|c| {
-                    let v = Expr::Var(c.name.clone());
-                    if c.shared {
-                        Expr::Call {
-                            name: CAPTURE_CELL.into(),
-                            args: vec![v],
-                            line: *line,
-                        }
-                    } else {
-                        v
-                    }
-                }));
+                let named = local_classes.contains(name.as_str());
+                args.extend(caps.iter().map(|c| capture_arg(c, named, *line)));
             }
         }
     };
@@ -3096,7 +3233,9 @@ fn build_class_meta(program: &Program) -> Result<HashMap<String, ClassMeta>, Str
         );
         // Everything up to here comes from the primary constructor, which is
         // exactly what a `data class`'s derived members read (see `data_len`).
-        let data_len = own_props.len();
+        // A local `data class`'s captures are trailing constructor properties
+        // the source never wrote, so they stay out of that count.
+        let data_len = own_props.len() - cd.captures.len();
         own_props.extend(cd.obj_props.iter().map(|p| {
             PropMeta {
                 name: p.name.clone(),
@@ -3846,7 +3985,7 @@ pub fn compile_catchable(program: &Program, debug: bool) -> Result<(Chunk, bool)
         }
     }
     c.drain_pending()?;
-    capturing.sort_by_key(|cd| anon_seq(&cd.name));
+    capturing.sort_by_key(|cd| hoist_seq(cd));
     for cd in capturing {
         c.compile_class_bodies(cd)?;
         c.drain_pending()?;

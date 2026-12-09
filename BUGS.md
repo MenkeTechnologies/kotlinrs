@@ -279,15 +279,8 @@ be wrong in the last digit on about one input in twenty here. Both stay loud.
 
 ## Measured this round and not closed
 
-Each fails loudly. Measured on `kotlinc` 2.4.20 / JRE 21.0.12.1.
-
-| program | kotlinrs | reference |
-| --- | --- | --- |
-| `fun m() { val k = 2; class L { fun f() = k }; println(L().f()) }` | `unresolved reference: k` | `2` |
-
-The first is the capture limit of a LOCAL class, which is hoisted to the top
-level with no link back to its construction sites. Object expressions, hoisted
-the same way, capture since round 20 (see CHANGELOG).
+The one row this section held — a LOCAL class closing over the enclosing
+function's locals — is closed (CHANGELOG, "Local classes capture").
 
 ## Round 20: measured and not closed
 

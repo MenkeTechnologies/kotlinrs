@@ -11,6 +11,31 @@ on.
 Earlier rounds are recorded in [README.md](README.md) under
 `[0x06] STATUS & ROADMAP`; this file starts at the round that introduced it.
 
+## Local classes capture; `open`/`abstract` local classes
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
+
+| program | before | reference |
+| --- | --- | --- |
+| `fun main() { val k = 2; class L { fun f() = k }; println(L().f()) }` | `unresolved reference: k` | `2` |
+| `var total = 0; class Acc(val n: Int) { fun add() { total += n } }` then two `add()`s | `unresolved reference: total` | `7` |
+| `open class S { … }; class Q : S() { … }` inside a function | `class Q: S is final` | the override runs |
+| `abstract class Base { fun show() = "$tag${id()}" }; object : Base() { … }` | `unresolved reference: tag` | `T7` |
+| a local class calling a local `fun` of the enclosing function | `unresolved reference: twice` | `6` |
+
+A local class now closes over the enclosing function's locals through the
+same pass that threads an object expression's captures into hidden
+constructor properties. Three things differ from an object expression and are
+handled: the captures are passed as NAMED arguments, since the class's own
+constructor may have defaulted parameters; a secondary constructor takes them
+as trailing parameters and forwards them through its `this(…)`; and a local
+subclass (or object expression) of a capturing local class captures what its
+superclass needs and passes it through its super call. A local `data class`
+keeps its captures out of `toString`/`equals`/`hashCode`/`componentN`. A local
+`fun` the class calls is passed as `::name`. Modifiers in front of a local
+`class` (`open`, `abstract`, `sealed`) were dropped as stray identifiers and
+are now applied.
+
 ## Deferred initialization of a local
 
 Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
