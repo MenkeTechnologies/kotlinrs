@@ -264,6 +264,11 @@ The M0 subset, all lowered to fusevm bytecode and exercised by the test suite:
   `compareBy` chain, or a source collection; `add`/`offer`/`addAll`,
   `poll`/`remove()`/`peek`/`element`, `remove(x)`. The JDK's sift and heapify
   are ported, so iterating or printing one shows the JVM's heap order.
+- **`java.util.LinkedList`** — empty or copied from a collection, imported or
+  written qualified: every `MutableList` member, plus the `Deque` members
+  (`offer…`/`push`/`poll…`/`pop`/`peek…`/`element`/`remove()`/`getFirst`/
+  `getLast`) with the JDK's messageless `NoSuchElementException`, and its own
+  index fault `Index: 5, Size: 3`.
 - **`lateinit var`** — a class property, top-level property, or local with no
   initializer whose read before the first write (through the instance, in a
   member, in an `init` block, or from a lambda or local `fun`) is

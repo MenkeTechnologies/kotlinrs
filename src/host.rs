@@ -873,6 +873,12 @@ enum ListImpl {
     /// builder's is, and an empty `first`/`last`/`removeFirst`/`removeLast`
     /// is `ArrayDeque is empty.` Measured on kotlinc 2.4.10 / JDK 21.0.12.
     Deque,
+    /// `java.util.LinkedList` — a mutable list that is also a `Deque`
+    /// (`offer`/`poll`/`push`/`pop`/`peek`/…, whose empty throwing forms
+    /// fault with a messageless `NoSuchElementException`), and whose index
+    /// faults read `Index: 9, Size: 2` at every size. Measured on kotlinc
+    /// 2.5.0 / JDK 21.0.13.1.
+    Linked,
     /// `java.util.PriorityQueue` — a list holding the queue's binary-heap
     /// ARRAY, so iteration and `toString` show the heap order the JVM does;
     /// `add`/`poll`/`remove(x)` keep it a heap (see [`pq_member`]).
@@ -1085,6 +1091,11 @@ fn pq_member(
 /// Whether `v` is an `ArrayDeque` — see [`ListImpl::Deque`].
 fn is_deque(v: Option<&Value>) -> bool {
     matches!(v, Some(Value::Obj(id)) if LIST_IMPL.with(|t| t.borrow().get(id).copied()) == Some(ListImpl::Deque))
+}
+
+/// Whether `v` is a `java.util.LinkedList` — see [`ListImpl::Linked`].
+fn is_linked(v: &Value) -> bool {
+    matches!(v, Value::Obj(id) if LIST_IMPL.with(|t| t.borrow().get(id).copied()) == Some(ListImpl::Linked))
 }
 
 /// How far a READ-ONLY `List` reached through a `MutableList` cast lets itself
@@ -7117,6 +7128,7 @@ fn handle_coercion(vm: &mut VM, id: u16, arg: u8) {
             let which = match tag.as_str() {
                 "builder" => ListImpl::Builder,
                 "deque" => ListImpl::Deque,
+                "linked" => ListImpl::Linked,
                 "pq" => ListImpl::PriorityQueue,
                 _ => ListImpl::Literal,
             };
@@ -16699,6 +16711,10 @@ fn obj_method(vm: &mut VM, recv: &Value, name: &str, args: &[Value]) -> Result<V
                 return Ok(Value::Undef);
             }
         }
+        // A `LinkedList`'s argumentless `remove()` is its `removeFirst()`.
+        "remove" if args.is_empty() && is_linked(recv) => {
+            return obj_method(vm, recv, "removeFirst", args);
+        }
         // `remove(element)` on a mutable list or set — `removeAt(index)` is the
         // by-position form and stays separate.
         "remove" => {
@@ -17023,11 +17039,12 @@ fn obj_method(vm: &mut VM, recv: &Value, name: &str, args: &[Value]) -> Result<V
             };
         }
         // `java.util.ArrayDeque`'s `Deque` members, which a program reaches
-        // under `import java.util.ArrayDeque`. The throwing forms fault with the
-        // JDK's MESSAGELESS `NoSuchElementException`, not Kotlin's wording.
+        // under `import java.util.ArrayDeque`, and `java.util.LinkedList`'s.
+        // The throwing forms fault with the JDK's MESSAGELESS
+        // `NoSuchElementException`, not Kotlin's wording.
         "offer" | "offerLast" | "offerFirst" | "push" | "poll" | "pollFirst" | "pollLast"
         | "pop" | "peek" | "peekFirst" | "peekLast" | "element" | "getFirst" | "getLast"
-            if is_deque(Some(recv))
+            if (is_deque(Some(recv)) || is_linked(recv))
                 && args.len() == usize::from(name.starts_with("offer") || name == "push") =>
         {
             let v = args.first().cloned();
@@ -17949,6 +17966,10 @@ fn index_fault(kind: SeqKind, recv: Option<&Value>, i: i64, len: usize) -> Strin
                 // way, so it is decided before the two small-size rows.
                 (Some(ListImpl::Builder | ListImpl::Deque), _) => {
                     format!("java.lang.IndexOutOfBoundsException: index: {i}, size: {len}")
+                }
+                // `LinkedList.checkElementIndex` at every size.
+                (Some(ListImpl::Linked), _) => {
+                    format!("java.lang.IndexOutOfBoundsException: Index: {i}, Size: {len}")
                 }
                 // `optimizeReadOnlyList` collapses BOTH read-only kinds at the
                 // two small sizes, so the constructor stops mattering there.
@@ -20375,6 +20396,7 @@ fn runtime_jvm_class(v: &Value) -> Option<(String, bool)> {
                     ("kotlin.collections.builders.ListBuilder".to_string(), false)
                 }
                 (Some(ListImpl::Deque), _) => ("kotlin.collections.ArrayDeque".to_string(), false),
+                (Some(ListImpl::Linked), _) => ("java.util.LinkedList".to_string(), true),
                 // `optimizeReadOnlyList` collapses every read-only builder at
                 // the two small sizes, exactly as the index diagnostics do.
                 (Some(_), 0) => ("kotlin.collections.EmptyList".to_string(), false),

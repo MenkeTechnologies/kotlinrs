@@ -11,6 +11,23 @@ on.
 Earlier rounds are recorded in [README.md](README.md) under
 `[0x06] STATUS & ROADMAP`; this file starts at the round that introduced it.
 
+## `java.util.LinkedList`
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
+
+| program | before | reference |
+| --- | --- | --- |
+| `import java.util.LinkedList`; `LinkedList<Int>()` then `add`/`addFirst`/`addLast`/`removeFirst`/`peek` | `unresolved reference: LinkedList` | `[0, 1, 2]`, `0`, `1` |
+| `java.util.LinkedList<Int>()` then `offer`/`poll` | `unresolved reference: java` | `1`, `1` |
+| `LinkedList(listOf(3, 1, 2))[5]` | — | `java.lang.IndexOutOfBoundsException: Index: 5, Size: 3` |
+| an empty `LinkedList`'s `pop()`/`element()`/`remove()`/`removeLast()` | — | `java.util.NoSuchElementException` |
+
+A `LinkedList` is a mutable list tagged `ListImpl::Linked`: every
+`MutableList` member, the `Deque` members `java.util.ArrayDeque` already had
+(`offer…`, `push`, `poll…`, `pop`, `peek…`, `element`, `getFirst`/`getLast`),
+an argumentless `remove()` that is `removeFirst()`, the class's own index
+fault wording, and `java.util.LinkedList` as its `javaClass`.
+
 ## Local classes capture; `open`/`abstract` local classes
 
 Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.

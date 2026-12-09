@@ -263,6 +263,7 @@ fn element_typed_builder(name: &str) -> bool {
                 | "emptySet"
                 | "emptySequence"
                 | "ArrayDeque"
+                | "LinkedList"
                 | "ArrayList"
                 | "HashSet"
                 | "LinkedHashSet"
@@ -12138,6 +12139,24 @@ impl Compiler {
             // `ArrayDeque()` / `ArrayDeque(capacity)` / `ArrayDeque(elements)` —
             // a mutable list tagged as the deque class, whose members word
             // their own faults (see `host::ListImpl::Deque`).
+            // `java.util.LinkedList()` / `LinkedList(elements)` — a mutable
+            // list tagged as the JDK class, which carries the `Deque` members
+            // and words its index faults `Index: i, Size: n` (see
+            // `host::ListImpl::Linked`).
+            "LinkedList" if args.len() <= 1 && !self.classes.contains_key("LinkedList") => {
+                match args.first() {
+                    Some(a) => {
+                        self.compile_member(sc, a, "toMutableList", &[], false, line)?;
+                    }
+                    None => {
+                        self.b.emit(Op::Extended(KT_LIST, 0), line);
+                    }
+                }
+                let tidx = self.b.add_constant(Value::str("linked"));
+                self.b.emit(Op::LoadConst(tidx), line);
+                self.b.emit(Op::Extended(KT_LIST_TAG, 0), line);
+                Ok(Type::Obj)
+            }
             "ArrayDeque" if args.len() <= 1 && !self.classes.contains_key("ArrayDeque") => {
                 match args.first() {
                     Some(a) if !self.infer(sc, a).is_int() => {
@@ -19125,6 +19144,7 @@ fn is_jdk_collection_ctor(name: &str) -> bool {
     matches!(
         name,
         "TreeMap"
+            | "LinkedList"
             | "TreeSet"
             | "HashMap"
             | "HashSet"

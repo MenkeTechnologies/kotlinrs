@@ -251,11 +251,18 @@ to match and nothing that could be frozen in the corpus.
 
 ## Round 16: measured and still missing
 
-Each fails loudly. Measured on `kotlinc` 2.4.20 / JRE 21.0.12.1.
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1. The row is a wrong exception
+message, not a loud failure.
 
 | program | kotlinrs | reference |
 | --- | --- | --- |
-| `java.util.LinkedList<Int>()` | `unresolved reference: java` | the JDK list |
+| `LinkedList<Int>().first` on an EMPTY list (the Java getter) | `NoSuchElementException: List is empty.` | a messageless `NoSuchElementException` |
+
+The `LinkedList` row this section opened with is closed (CHANGELOG,
+"`java.util.LinkedList`"). What remains is the property spelling `first`/`last`,
+which on a JDK list is the Java getter and on a Kotlin `List` does not resolve:
+kotlinrs routes both spellings to Kotlin's `first()`, which only differs on an
+empty list.
 
 
 ## `sin` and `cos` — the reference is a platform intrinsic
@@ -340,7 +347,7 @@ Measured on `kotlinc` 2.4.21 / JRE 21.0.12.1.
 | --- | --- | --- |
 | a runtime-raised throwable from an operation not in `jdk_prefix`'s table (e.g. `mutableListOf(1).iterator()` past its end through a view) | the user frames only | the JDK frames in front |
 | `import java.util.*` then `kotlin.collections.ArrayDeque` `.push(0)` | `unresolved reference: push` | `java.util.ArrayDeque` wins the star import |
-| `java.util.LinkedList`, `java.util.BitSet`, `java.util.Optional`, `System.getProperty` | `unresolved reference` | the JDK member |
+| `java.util.BitSet`, `java.util.Optional`, `System.getProperty` | `unresolved reference` | the JDK member |
 
 The typed-builder row this table opened with (`mutableListOf<Long>(1)[0] is
 Long`) is closed: a written or annotated element, key or value type now types
