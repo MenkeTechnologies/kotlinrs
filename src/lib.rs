@@ -12,6 +12,7 @@
 //! ```
 
 pub mod ast;
+pub mod bigint;
 pub mod cli;
 pub mod compiler;
 pub mod dap;

@@ -2548,6 +2548,9 @@ enum HeapObj {
         bits: u8,
         v: u64,
     },
+    /// A `java.math.BigInteger`. Its members and operators are in
+    /// [`crate::bigint`]; see [`big_member`].
+    Big(num_bigint::BigInt),
     /// The cursor `xs.iterator()` hands back: the collection it walks and how
     /// far along it is.
     ///
@@ -6244,6 +6247,84 @@ fn float32_mod(a: &Value, b: &Value) -> Option<Value> {
     Some(box_f32((num_f64(a) as f32 % num_f64(b) as f32) as f64))
 }
 
+/// The value of a `java.math.BigInteger` box.
+fn big_box(v: &Value) -> Option<num_bigint::BigInt> {
+    if !matches!(v, Value::Obj(_)) {
+        return None;
+    }
+    with_obj(v, |o| match o {
+        HeapObj::Big(b) => Some(b.clone()),
+        _ => None,
+    })
+    .flatten()
+}
+
+/// An integral receiver or argument of any width: an `Int`/`Long` value or a
+/// boxed `Long`/`Byte`/`Short`.
+fn integral(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(n) => Some(*n),
+        _ => i64_box(v).or_else(|| narrow_box(v).map(|(_, n)| n)),
+    }
+}
+
+/// The `BigInteger` surface: the constructors the frontend lowers onto a
+/// receiver (`#bigParse` on the text, `#bigOf` on the `Long`), Kotlin's
+/// `toBigInteger`/`toBigIntegerOrNull` extensions, and every member and
+/// operator of a `BigInteger` receiver (see [`crate::bigint::method`]).
+fn big_member(recv: &Value, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    use crate::bigint::{self, Arg, Out};
+    let radix = |i: usize| args.get(i).and_then(integral).unwrap_or(10);
+    match (recv, name) {
+        (Value::Str(s), "#bigParse") if args.len() <= 1 => {
+            return Some(bigint::parse(s, radix(0)).map(|b| alloc(HeapObj::Big(b))));
+        }
+        // Kotlin's extension checks the radix itself (`checkRadix`) before the
+        // constructor would.
+        (Value::Str(s), "toBigInteger") if args.len() <= 1 => {
+            let r = radix(0);
+            if !(2..=36).contains(&r) {
+                return Some(Err(format!(
+                    "java.lang.IllegalArgumentException: radix {r} was not in valid range 2..36"
+                )));
+            }
+            return Some(bigint::parse(s, r).map(|b| alloc(HeapObj::Big(b))));
+        }
+        (Value::Str(s), "toBigIntegerOrNull") if args.len() <= 1 => {
+            return Some(
+                bigint::parse_or_null(s, radix(0))
+                    .map(|b| b.map_or(Value::Undef, |b| alloc(HeapObj::Big(b)))),
+            );
+        }
+        (_, "#bigOf" | "toBigInteger") if args.is_empty() => {
+            let n = integral(recv)?;
+            return Some(Ok(alloc(HeapObj::Big(n.into()))));
+        }
+        _ => {}
+    }
+    let b = big_box(recv)?;
+    if name == "equals" && args.len() == 1 {
+        return Some(Ok(Value::Bool(big_box(&args[0]).as_ref() == Some(&b))));
+    }
+    let args: Vec<Arg> = args
+        .iter()
+        .map(|a| big_box(a).map(Arg::Big).or_else(|| integral(a).map(Arg::Int)))
+        .collect::<Option<_>>()?;
+    let out = bigint::method(&b, name, &args)?;
+    Some(out.map(|o| match o {
+        Out::Big(b) => alloc(HeapObj::Big(b)),
+        Out::Int(n) => Value::Int(n),
+        Out::Long(n) => Value::Int(n),
+        Out::Double(f) => Value::Float(f),
+        Out::Bool(v) => Value::Bool(v),
+        Out::Str(s) => Value::str(s),
+        Out::Pair(q, r) => alloc_array(HeapObj::Array {
+            items: vec![alloc(HeapObj::Big(q)), alloc(HeapObj::Big(r))],
+            desc: "[Ljava.math.BigInteger;".to_string(),
+        }),
+    }))
+}
+
 /// `Some(i64)` when `v` is a boxed `Long`.
 fn i64_box(v: &Value) -> Option<i64> {
     with_obj(v, |o| match o {
@@ -9317,6 +9398,19 @@ fn operator_apply_inner(
     name: &str,
     rhs: &Value,
 ) -> Result<Value, String> {
+    // `BigInteger`'s operators are Kotlin extensions naming its members.
+    // `i++`/`i--` on a `BigInteger` `var` arrive as `plus`/`minus` of `1`.
+    if big_box(lhs).is_some() {
+        let rhs = match rhs {
+            Value::Int(n) if matches!(name, "plus" | "minus") => {
+                alloc(HeapObj::Big((*n).into()))
+            }
+            other => other.clone(),
+        };
+        if let Some(r) = big_member(lhs, name, std::slice::from_ref(&rhs)) {
+            return r;
+        }
+    }
     if let Some(a) = unsigned_box(lhs) {
         // `i++` / `i--` on an unsigned `var` arrive as `plus`/`minus` of the
         // `Int` 1 — the only `Int` operand an unsigned operator can be given,
@@ -11129,6 +11223,9 @@ fn value_cmp(a: &Value, b: &Value) -> std::cmp::Ordering {
     if let (Some(x), Some(y)) = (unsigned_box(a), unsigned_box(b)) {
         return x.1.cmp(&y.1);
     }
+    if let (Some(x), Some(y)) = (big_box(a), big_box(b)) {
+        return x.cmp(&y);
+    }
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => utf16_cmp(x, y),
         // Every enum is `Comparable` by DECLARATION order, which is exactly what
@@ -11890,6 +11987,20 @@ fn coll_hof(
             let mut mapped = Vec::with_capacity(items.len());
             for it in items {
                 mapped.push(invoke_closure(vm, clo, &[it])?);
+            }
+            // The `BigInteger` overload, chosen by a selector answering one.
+            if mapped.first().is_some_and(|v| big_box(v).is_some()) {
+                let mut total = num_bigint::BigInt::from(0);
+                for v in &mapped {
+                    total += big_box(v).ok_or_else(|| {
+                        format!(
+                            "java.lang.ClassCastException: class {} cannot be cast to class \
+                             java.math.BigInteger",
+                            runtime_jvm_class(v).map_or_else(|| "?".to_string(), |c| c.0)
+                        )
+                    })?;
+                }
+                return Ok(alloc(HeapObj::Big(total)));
             }
             Ok(sum_values(&mapped, false))
         }
@@ -14201,6 +14312,9 @@ fn kt_method(vm: &mut VM, recv: &Value, name: &str, args: &[Value]) -> Result<Va
 fn kt_method_inner(vm: &mut VM, recv: &Value, name: &str, args: &[Value]) -> Result<Value, String> {
     note_op(name, recv, args.len());
     if let Some(r) = unsigned_member(recv, name, args) {
+        return r;
+    }
+    if let Some(r) = big_member(recv, name, args) {
         return r;
     }
     // An `Iterable` user object with no static type: the member runs over the
@@ -18938,6 +19052,7 @@ fn component(recv: &Value, n: usize) -> Result<Value, String> {
         | HeapObj::I64(_)
         | HeapObj::Narrow { .. }
         | HeapObj::Unsigned { .. }
+        | HeapObj::Big(_)
         | HeapObj::Gen { .. }
         | HeapObj::Grouping { .. }
         | HeapObj::Iter { .. }
@@ -19414,6 +19529,8 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
         _ if unsigned_box(a).is_some() || unsigned_box(b).is_some() => {
             unsigned_box(a) == unsigned_box(b)
         }
+        // `BigInteger.equals` holds only against another `BigInteger`.
+        _ if big_box(a).is_some() || big_box(b).is_some() => big_box(a) == big_box(b),
         // A boxed `Float` compares by its VALUE and not by its handle, which is
         // what Kotlin's `==` (`equals`) does for a boxed primitive. `Float
         // .equals` compares `floatToIntBits`, so — like `Double.equals` below —
@@ -19785,6 +19902,7 @@ fn obj_hash(recv: &Value) -> Option<i32> {
         // `Byte.hashCode()`/`Short.hashCode()` are the value itself.
         HeapObj::Narrow { v, .. } => Some(i32::from(*v)),
         HeapObj::Unsigned { bits, v } => Some(unsigned_hash(*bits, *v)),
+        HeapObj::Big(b) => Some(crate::bigint::hash(b)),
         // `Map.Entry.hashCode()` is `key ^ value`; a `Pair` is a `data class`,
         // so it folds like one.
         HeapObj::Entry(k, v) => Some(value_hash(k, false) ^ value_hash(v, false)),
@@ -19888,6 +20006,7 @@ fn obj_label(recv: &Value) -> String {
         HeapObj::I64(_) => "Long".to_string(),
         HeapObj::Narrow { bits, .. } => if *bits == 8 { "Byte" } else { "Short" }.to_string(),
         HeapObj::Unsigned { bits, .. } => unsigned_name(*bits).to_string(),
+        HeapObj::Big(_) => "BigInteger".to_string(),
         HeapObj::Klass { java, .. } => if *java { "Class" } else { "KClass" }.to_string(),
         HeapObj::Iter { .. } => "Iterator".to_string(),
         HeapObj::Gen { .. } => "Sequence".to_string(),
@@ -20097,6 +20216,7 @@ fn display_obj(id: u32) -> String {
             HeapObj::I64(n) => n.to_string(),
             HeapObj::Narrow { v, .. } => v.to_string(),
             HeapObj::Unsigned { v, .. } => v.to_string(),
+            HeapObj::Big(b) => b.to_string(),
             // `Class.toString` is `class <name>` — except for a PRIMITIVE
             // class, which prints its bare name. `KClass.toString` is
             // `class <qualifiedName>` for every class.
@@ -20416,6 +20536,7 @@ fn runtime_jvm_class(v: &Value) -> Option<(String, bool)> {
         HeapObj::Set(items) => Some(coll_jvm_class(v, items.len(), true)),
         HeapObj::Map(entries) => Some(coll_jvm_class(v, entries.len(), false)),
         HeapObj::Unsigned { bits, .. } => Some((format!("kotlin.{}", unsigned_name(*bits)), false)),
+        HeapObj::Big(_) => Some(("java.math.BigInteger".to_string(), true)),
         HeapObj::Pair(_, _) => Some(("kotlin.Pair".to_string(), false)),
         HeapObj::Triple(_, _, _) => Some(("kotlin.Triple".to_string(), false)),
         HeapObj::Range(r) if r.unsigned > 0 => Some((
@@ -20638,7 +20759,8 @@ fn value_is_type(v: &Value, ty: &str) -> bool {
         "Any" => !matches!(v, Value::Undef),
         // `kotlin.Number` is the supertype of every boxed numeric type — and
         // of nothing else: `Char` and `Boolean` are not numbers.
-        "Number" => is_number(v),
+        "Number" => is_number(v) || big_box(v).is_some(),
+        "BigInteger" | "java.math.BigInteger" => big_box(v).is_some(),
         // `Comparable`: the numbers, `String`, `Char`, `Boolean`, every enum
         // constant, `StringBuilder` (`Comparable<StringBuilder>` since JDK 11),
         // and a user class that declares it.
@@ -20648,6 +20770,7 @@ fn value_is_type(v: &Value, ty: &str) -> bool {
         }
         "Comparable" => {
             unsigned_box(v).is_some()
+                || big_box(v).is_some()
                 || is_number(v)
                 || matches!(v, Value::Str(_) | Value::Bool(_))
                 || is_char(v)

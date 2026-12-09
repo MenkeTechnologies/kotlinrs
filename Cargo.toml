@@ -79,6 +79,14 @@ libc = "0.2"
 # whole-input, and replacement rules).
 fancy-regex = "0.18"
 
+# `java.math.BigInteger`. src/bigint.rs ports the JDK class's choices (string
+# grouping and fault wording, `hashCode`, the modulus rules) over num-bigint's
+# arithmetic, whose truncating `/`/`%` and two's-complement bitwise ops match
+# `divide`/`remainder`/`and`/`shiftRight`.
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 

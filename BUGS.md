@@ -390,6 +390,18 @@ Both rows this section recorded — a boxed `Float` equal to a `Double`, and
 equality, secondary-constructor `vararg`, IEEE neighbours, companion and
 extension `var` writes").
 
+## `java.math.BigDecimal`
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1. Fails loudly.
+
+| program | kotlinrs | reference |
+| --- | --- | --- |
+| `import java.math.BigDecimal`; `BigDecimal("1.10") + BigDecimal("2.205")`, `*`, `setScale(2, RoundingMode.HALF_UP)` | `unresolved reference: BigDecimal` | `3.305`, `2.42550`, `3.31` |
+
+`BigInteger` is implemented (CHANGELOG, "`java.math.BigInteger`"); the
+scale-carrying arithmetic of `BigDecimal`, `MathContext` and the rounding modes
+are not.
+
 ## Round 23: measured and not closed
 
 Measured on `kotlinc` 2.4.21 / JDK 25.0.5, compiled and run on the same JVM.

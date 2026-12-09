@@ -11,6 +11,31 @@ on.
 Earlier rounds are recorded in [README.md](README.md) under
 `[0x06] STATUS & ROADMAP`; this file starts at the round that introduced it.
 
+## `java.math.BigInteger`
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
+
+| program | before | reference |
+| --- | --- | --- |
+| `import java.math.BigInteger`; 30! by `multiply(BigInteger.valueOf(i))` | `unresolved reference: BigInteger` | `265252859812191058636308480000000` |
+| `BigInteger("12a")`, `BigInteger("--1")`, `BigInteger("")` | `unresolved reference: BigInteger` | `NumberFormatException: For input string: "12a"`, `Illegal embedded sign character`, `Zero length BigInteger` |
+| `BigInteger("-17")` `/ % mod rem` `5` | `unresolved reference: BigInteger` | `-3`, `-2`, `3`, `-2` |
+| `BigInteger("123456789012345678901234567890").hashCode()` | `unresolved reference: BigInteger` | `1915528825` |
+| `(1..10).sumOf { it.toBigInteger() }` | `unresolved reference` | `55` |
+
+A `BigInteger` is a heap box (`HeapObj::Big`) over `num-bigint`'s `BigInt`.
+`src/bigint.rs` ports what JDK 21's `BigInteger.java` decides rather than
+computes: the string constructor's sign rules and its digit GROUPS (a bad digit
+faults quoting only its `Integer.parseInt` group, `under radix N` off base 10),
+`hashCode` over the big-endian magnitude words, `bitLength`/`bitCount` over the
+two's-complement form, the `mod`/`modPow`/`modInverse` modulus rules and every
+`ArithmeticException` message. The constructors and statics are lowered onto
+host members by `lower_big_integer`, gated on an import of the class (or its
+package, or an alias) or the qualified spelling. A program that builds one
+routes an operator over UNTYPED operands to the run-time operator call, so
+`it.first + it.second` over a `Pair` of them adds rather than coercing the
+handles to numbers. `BigDecimal` is still missing (BUGS.md).
+
 ## `compareBy` over callable references; `Thread.sleep`
 
 Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.

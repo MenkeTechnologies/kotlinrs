@@ -269,6 +269,18 @@ The M0 subset, all lowered to fusevm bytecode and exercised by the test suite:
   (`offer…`/`push`/`poll…`/`pop`/`peek…`/`element`/`remove()`/`getFirst`/
   `getLast`) with the JDK's messageless `NoSuchElementException`, and its own
   index fault `Index: 5, Size: 3`.
+- **`java.math.BigInteger`** — under `import java.math.BigInteger` (or
+  `java.math.*`, an alias, or written qualified): the string and radix
+  constructors with the JDK's grouping and `NumberFormatException` wording,
+  `valueOf`, `ZERO`/`ONE`/`TWO`/`TEN`, Kotlin's `toBigInteger`/
+  `toBigIntegerOrNull` and operators (`+ - * / %`, unary `-`, `++`, `and`/`or`/
+  `xor`/`inv`/`shl`/`shr`, comparisons), the arithmetic, modular, bitwise and
+  conversion members (`mod`, `modPow`, `modInverse`, `gcd`, `pow`, `sqrt`,
+  `divideAndRemainder`, `testBit`, `bitLength`, `toString(radix)`, `toInt`,
+  `toLong`, `intValueExact`, …) with the JDK's `ArithmeticException` messages,
+  `hashCode`, and the `BigInteger` overload of `sumOf`. `isProbablePrime` is
+  Miller–Rabin over fixed bases, exact below 3.3·10²⁴. `BigDecimal` is not
+  implemented.
 - **`lateinit var`** — a class property, top-level property, or local with no
   initializer whose read before the first write (through the instance, in a
   member, in an `init` block, or from a lambda or local `fun`) is

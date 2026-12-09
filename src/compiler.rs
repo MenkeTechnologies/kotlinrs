@@ -1325,6 +1325,107 @@ fn capture_object_locals(program: &mut Program) {
     program_exprs_mut(program, &pass);
 }
 
+/// `java.math.BigInteger`'s constructors and statics, lowered onto the host
+/// members that build one (see `host::big_member`): `BigInteger(text)` and
+/// `BigInteger(text, radix)` become `text.#bigParse(radix)`,
+/// `BigInteger.valueOf(n)` becomes `n.#bigOf()`, and the `ONE`/`ZERO`/`TWO`/
+/// `TEN` constants parse their digit. The class is reached by its bare name
+/// only under an `import` of it (or of `java.math.*`), under an alias when
+/// imported as one, and always by its qualified spelling — unless the program
+/// declares a class of that name itself.
+///
+/// Answers whether the program builds one at all — by these constructors or
+/// by Kotlin's `toBigInteger` extensions.
+fn lower_big_integer(program: &mut Program) -> bool {
+    let used = std::cell::Cell::new(false);
+    let mut names: Vec<String> = program
+        .imports
+        .iter()
+        .filter_map(|i| match (i.path.as_str(), &i.alias) {
+            ("java.math.BigInteger", Some(a)) => Some(a.clone()),
+            ("java.math.BigInteger" | "java.math.*", None) => Some("BigInteger".to_string()),
+            _ => None,
+        })
+        .collect();
+    names.retain(|n| !program.classes.iter().any(|c| &c.name == n));
+    let java_math = |e: &Expr| {
+        matches!(e, Expr::Member { recv: pkg, name: math, safe: false, .. }
+            if math == "math" && matches!(&**pkg, Expr::Var(j) if j == "java"))
+    };
+    // `BigInteger` or `java.math.BigInteger` as the receiver of a static.
+    let is_class = |e: &Expr| match e {
+        Expr::Var(n) => names.contains(n),
+        Expr::Member {
+            recv,
+            name,
+            safe: false,
+            ..
+        } => name == "BigInteger" && java_math(recv),
+        _ => false,
+    };
+    let parse = |text: Expr, radix: Option<Expr>, line: u32| Expr::MethodCall {
+        recv: Box::new(text),
+        name: "#bigParse".into(),
+        args: radix.into_iter().collect(),
+        safe: false,
+        line,
+    };
+    program_exprs_mut(program, &|e: &mut Expr| {
+        if matches!(e, Expr::MethodCall { name, .. }
+            if name == "toBigInteger" || name == "toBigIntegerOrNull")
+        {
+            used.set(true);
+        }
+        let rewritten = match e {
+            Expr::Member {
+                recv,
+                name,
+                safe: false,
+                line,
+            } if is_class(recv) => {
+                let digit = match name.as_str() {
+                    "ZERO" => "0",
+                    "ONE" => "1",
+                    "TWO" => "2",
+                    "TEN" => "10",
+                    _ => return,
+                };
+                parse(Expr::Str(vec![StrExpr::Text(digit.into())]), None, *line)
+            }
+            Expr::MethodCall {
+                recv,
+                name,
+                args,
+                safe: false,
+                line,
+            } if name == "valueOf" && args.len() == 1 && is_class(recv) => Expr::MethodCall {
+                recv: Box::new(args[0].clone()),
+                name: "#bigOf".into(),
+                args: Vec::new(),
+                safe: false,
+                line: *line,
+            },
+            // `java.math.BigInteger(text…)`, written qualified.
+            Expr::MethodCall {
+                recv,
+                name,
+                args,
+                safe: false,
+                line,
+            } if name == "BigInteger" && java_math(recv) && matches!(args.len(), 1 | 2) => {
+                parse(args[0].clone(), args.get(1).cloned(), *line)
+            }
+            Expr::Call { name, args, line } if names.contains(name) && matches!(args.len(), 1 | 2) => {
+                parse(args[0].clone(), args.get(1).cloned(), *line)
+            }
+            _ => return,
+        };
+        used.set(true);
+        *e = rewritten;
+    });
+    used.get()
+}
+
 /// `java.util.TreeMap<K, V>()` and the other JDK collection classes spelled
 /// fully qualified are the same constructors their bare names reach, so the
 /// qualified spelling is rewritten to the bare call before anything — typing
@@ -2469,6 +2570,10 @@ pub struct Compiler {
     /// class itself, or `java.util.*`), which is what makes a bare
     /// `PriorityQueue(…)` resolve.
     pq_imported: bool,
+    /// Whether the program builds a `java.math.BigInteger` anywhere (see
+    /// `lower_big_integer`), which makes an operator over untyped operands a
+    /// run-time choice.
+    uses_big: bool,
     /// `import kotlin.properties.Delegates` (or `.*`): `kotlin.properties` is not
     /// a default import, so the bare `Delegates` needs one.
     delegates_imported: bool,
@@ -3660,6 +3765,7 @@ pub fn compile_with(program: &Program, debug: bool) -> Result<Chunk, String> {
 pub fn compile_catchable(program: &Program, debug: bool) -> Result<(Chunk, bool), String> {
     let mut annotated = infer_constructor_returns(program);
     unqualify_jdk_ctors(&mut annotated);
+    let uses_big = lower_big_integer(&mut annotated);
     lower_java_streams(&mut annotated);
     capture_object_locals(&mut annotated);
     let overloads = mangle_overloads(&mut annotated);
@@ -3792,6 +3898,7 @@ pub fn compile_catchable(program: &Program, debug: bool) -> Result<(Chunk, bool)
         math_star: false,
         random_imported: false,
         pq_imported: false,
+        uses_big: false,
         delegates_imported: false,
         jrandom_imported: false,
         has_try: uses_exceptions(program),
@@ -3809,6 +3916,7 @@ pub fn compile_catchable(program: &Program, debug: bool) -> Result<(Chunk, bool)
         .imports
         .iter()
         .any(|i| i.alias.is_none() && (i.path == "java.util.Random" || i.path == "java.util.*"));
+    c.uses_big = uses_big;
     c.pq_imported = program.imports.iter().any(|i| {
         i.alias.is_none() && (i.path == "java.util.PriorityQueue" || i.path == "java.util.*")
     });
@@ -6855,7 +6963,9 @@ impl Compiler {
                     UnOp::Neg => "unaryMinus",
                     UnOp::Not => "not",
                 };
-                if self.declares_operator(sc, expr, fname) {
+                if self.declares_operator(sc, expr, fname)
+                    || (*op == UnOp::Neg && self.is_big(sc, expr))
+                {
                     return self.compile_member(sc, expr, fname, &[], false, 0);
                 }
                 let t = self.compile_expr(sc, expr)?;
@@ -11038,6 +11148,12 @@ impl Compiler {
                 || (lt == Type::Unknown
                     && matches!(fname, "plus" | "minus" | "times" | "div" | "rem")
                     && self.method_index.get(fname).is_some_and(|v| !v.is_empty()))
+                // Likewise in a program that builds a `BigInteger`: an untyped
+                // operand (`it.first + it.second` over a `Pair` of them) may be
+                // one, and only the value knows.
+                || (lt == Type::Unknown
+                    && self.uses_big
+                    && matches!(fname, "plus" | "minus" | "times" | "div" | "rem"))
                 // An untyped left operand against a HEAP right one: a native op
                 // would coerce the handle to a number (`id(listOf(1)) +
                 // listOf(2)` answered `0.0`), so the value decides.
@@ -15509,6 +15625,9 @@ impl Compiler {
         {
             return Type::Obj;
         }
+        if self.is_big(sc, e) {
+            return Type::Obj;
+        }
         match e {
             // `emptyList<Int>()`: the parser wraps a generic call in the reification
             // intrinsic, which changes nothing about what the call evaluates to.
@@ -16879,9 +16998,72 @@ impl Compiler {
         }
     }
 
+    /// Whether `e` is statically a `java.math.BigInteger`: one built by the
+    /// lowered constructors (see `lower_big_integer`) or Kotlin's
+    /// `toBigInteger` extensions, a binding or declared value of that class,
+    /// or a member or operator of one that answers another.
+    fn is_big(&self, sc: &Scope, e: &Expr) -> bool {
+        match e {
+            Expr::Var(n) => sc.class_of(n).as_deref() == Some("BigInteger"),
+            Expr::MethodCall { recv, name, .. } => {
+                matches!(
+                    name.as_str(),
+                    "#bigParse" | "#bigOf" | "toBigInteger" | "toBigIntegerOrNull"
+                ) || (self.is_big(sc, recv)
+                    && matches!(
+                        name.as_str(),
+                        "add"
+                            | "subtract"
+                            | "multiply"
+                            | "divide"
+                            | "remainder"
+                            | "mod"
+                            | "modPow"
+                            | "modInverse"
+                            | "pow"
+                            | "gcd"
+                            | "min"
+                            | "max"
+                            | "negate"
+                            | "abs"
+                            | "not"
+                            | "and"
+                            | "or"
+                            | "xor"
+                            | "andNot"
+                            | "inv"
+                            | "shiftLeft"
+                            | "shiftRight"
+                            | "shl"
+                            | "shr"
+                            | "sqrt"
+                            | "plus"
+                            | "minus"
+                            | "times"
+                            | "div"
+                            | "rem"
+                            | "unaryMinus"
+                            | "unaryPlus"
+                            | "inc"
+                            | "dec"
+                    ))
+            }
+            Expr::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+                l,
+                ..
+            } => self.is_big(sc, l),
+            Expr::Unary { op: UnOp::Neg, expr } => self.is_big(sc, expr),
+            _ => false,
+        }
+    }
+
     fn infer_class(&self, sc: &Scope, e: &Expr) -> Option<String> {
         if let Some(k) = self.unsigned_class(sc, e) {
             return Some(k.to_string());
+        }
+        if self.is_big(sc, e) {
+            return Some("BigInteger".to_string());
         }
         match e {
             // The class half of the nested-class rewrite `infer` mirrors above.
