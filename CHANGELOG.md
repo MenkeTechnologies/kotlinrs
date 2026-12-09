@@ -11,6 +11,20 @@ on.
 Earlier rounds are recorded in [README.md](README.md) under
 `[0x06] STATUS & ROADMAP`; this file starts at the round that introduced it.
 
+## Calling an `object`; `apply(block)` on the implicit receiver
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
+
+| program | before | reference |
+| --- | --- | --- |
+| `object Sq { operator fun invoke(x: Int) = x * x }`; `Sq(4)` | `cannot construct object Sq` | `16` |
+| `class C { fun go(b: C.() -> Unit) = apply(b) }` | `unresolved reference: apply` | the receiver, `b` applied |
+
+`Obj(args)` on an `object` that declares `invoke` is that operator on the
+singleton. The scope functions reached with no receiver inside a member
+(`apply`/`also`/`let`/`takeIf`/`takeUnless`) take a function VALUE as well as a
+lambda literal.
+
 ## `java.math.BigInteger`
 
 Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.

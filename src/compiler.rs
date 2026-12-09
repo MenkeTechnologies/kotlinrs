@@ -11690,11 +11690,11 @@ impl Compiler {
         // `apply { … }` / `also { … }` / `let { … }` with no receiver, inside a
         // body that has a `this` — the scope functions are extensions on any
         // `T`, so the implicit receiver is the one they apply to:
-        // `fun birthday() = apply { age++ }`. A user function or member of the
-        // same name is declared closer and wins.
+        // `fun birthday() = apply { age++ }`. The block may be a function value
+        // as well as a literal (`fun build(b: C.() -> Unit) = apply(b)`). A
+        // user function or member of the same name is declared closer and wins.
         if matches!(name, "apply" | "also" | "let" | "takeIf" | "takeUnless")
             && args.len() == 1
-            && is_lambda(&args[0])
             && sc.slot("this").is_some()
             && !self.declares_fun(name)
             && !self.local_sigs.contains_key(name)
@@ -14982,6 +14982,12 @@ impl Compiler {
         args: &[Expr],
         line: u32,
     ) -> Result<Type, String> {
+        // `Obj(args)` on an `object` is its `invoke` operator: the call
+        // convention applied to the singleton the name denotes.
+        if meta.is_object && meta.methods.contains_key("invoke") {
+            let obj = Expr::Var(meta.name.clone());
+            return self.compile_member(sc, &obj, "invoke", args, false, line);
+        }
         if !meta.instantiable() {
             let what = if meta.is_object {
                 "object"
