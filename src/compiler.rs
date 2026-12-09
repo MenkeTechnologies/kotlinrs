@@ -8820,6 +8820,10 @@ impl Compiler {
                 {
                     return self.compile_system(sc, name, args, line);
                 }
+                // `Thread.sleep(millis)` — `java.lang` is auto-imported.
+                "Thread" | "java.lang.Thread" if name == "sleep" && args.len() == 1 => {
+                    return self.compile_system(sc, "sleep", args, line);
+                }
                 "System.out" | "java.lang.System.out"
                     if matches!(name, "println" | "print") && args.len() <= 1 =>
                 {
@@ -11840,7 +11844,7 @@ impl Compiler {
             // evaluated once, into hidden locals the comparator captures.
             "compareBy" | "compareByDescending"
                 if args.len() == 2
-                    && !is_lambda(&args[0])
+                    && !is_selector(&args[0])
                     && !self.declares_fun(name)
                     && !self.local_sigs.contains_key(name) =>
             {
@@ -11944,11 +11948,15 @@ impl Compiler {
                 self.compile_expr(sc, &whole)?;
                 Ok(Type::Int)
             }
+            // The selectors may be lambdas or callable references
+            // (`compareBy(String::length)`), each compiled to a closure value.
             "compareBy" | "compareByDescending"
-                if !args.is_empty() && args.iter().all(is_lambda) =>
+                if !args.is_empty() && args.iter().all(is_selector) =>
             {
                 for a in args {
-                    self.lambda_hint = Some(vec![(Type::Unknown, Type::Unknown)]);
+                    if is_lambda(a) {
+                        self.lambda_hint = Some(vec![(Type::Unknown, Type::Unknown)]);
+                    }
                     self.compile_expr(sc, a)?;
                     self.lambda_hint = None;
                 }
@@ -18862,6 +18870,12 @@ fn is_lambda(e: &Expr) -> bool {
     matches!(e, Expr::Lambda { .. })
 }
 
+/// A function literal written in place: a lambda or a callable reference
+/// (`String::length`, `::key`), each of which compiles to a closure.
+fn is_selector(e: &Expr) -> bool {
+    matches!(e, Expr::Lambda { .. } | Expr::FunRef { .. })
+}
+
 /// Static result type of a higher-order collection method, for display/`==` op
 /// selection. Collection-returning methods yield a heap `Obj`; the rest are
 /// coarse (`Unknown` display routes through the generic Kotlin stringifier).
@@ -19366,6 +19380,7 @@ impl Compiler {
             "exit" | "exitProcess" => ("exit", Type::Unit),
             "currentTimeMillis" | "nanoTime" => (name, Type::Long),
             "lineSeparator" => (name, Type::String),
+            "sleep" => (name, Type::Unit),
             "getenv" => (name, Type::Unknown),
             "err.println" | "err.print" => (name, Type::Unit),
             "readLine" => (name, Type::Unknown),

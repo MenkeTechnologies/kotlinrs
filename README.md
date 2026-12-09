@@ -633,7 +633,7 @@ The M0 subset, all lowered to fusevm bytecode and exercised by the test suite:
 - **Process and clock** — `exitProcess(n)` / `System.exit(n)` end the run with
   that status (no `finally` runs, pending output is flushed), `System.currentTimeMillis()`,
   `System.nanoTime()`, `System.lineSeparator()`, `System.getenv(name)`,
-  `measureTimeMillis { … }` / `measureNanoTime { … }`, and
+  `measureTimeMillis { … }` / `measureNanoTime { … }`, `Thread.sleep(ms)`, and
   `System.out`/`System.err` `print`/`println`, and `readLine()` / `readln()` from
   stdin (`readLine()` is `null` at end of input, `readln()` throws
   `ReadAfterEOFException`). `main(args)` receives an empty
@@ -1287,7 +1287,7 @@ does `sequenceOf(…)`, which is the read-only list of its elements carrying the
 
 Also landed: `Comparator`s — the `Comparator { a, b -> … }` SAM constructor,
 `compareBy` / `compareByDescending` over one or
-more key selectors, extended by `thenBy` / `thenByDescending`, and consumed by
+more key selectors (lambdas or callable references such as `P::age`), extended by `thenBy` / `thenByDescending`, and consumed by
 `sortedWith` alongside the plain two-argument lambda it already took. The keys
 are kept as a chain rather than folded into one closure, because `thenBy`
 answers a NEW comparator (Kotlin's are immutable) and each key carries its own

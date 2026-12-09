@@ -11,6 +11,21 @@ on.
 Earlier rounds are recorded in [README.md](README.md) under
 `[0x06] STATUS & ROADMAP`; this file starts at the round that introduced it.
 
+## `compareBy` over callable references; `Thread.sleep`
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
+
+| program | before | reference |
+| --- | --- | --- |
+| `listOf("ccc", "a", "bb").sortedWith(compareBy(String::length))` | `unresolved reference: compareBy` | `[a, bb, ccc]` |
+| `ps.sortedWith(compareBy(P::age, P::name))` | `unresolved reference: compareBy` | ordered by age, then name |
+| `measureTimeMillis { Thread.sleep(1) }` | `unresolved reference: Thread` | a duration |
+| `Thread.sleep(-1)` | `unresolved reference: Thread` | `IllegalArgumentException: timeout value is negative` |
+
+`compareBy`/`compareByDescending` take any mix of lambdas and callable
+references as key selectors; the `compareBy(comparator, selector)` overload is
+chosen only when the first argument is neither.
+
 ## `java.util.LinkedList`
 
 Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.

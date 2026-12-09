@@ -21727,6 +21727,20 @@ fn b_system(vm: &mut VM, argc: u8) -> Value {
             })
         }
         "lineSeparator" => Value::str("\n"),
+        // `Thread.sleep(millis)`; a negative duration is the JDK's
+        // `IllegalArgumentException: timeout value is negative`.
+        "sleep" => {
+            let ms = args.first().map_or(0, |v| v.to_int());
+            if ms < 0 {
+                fault(
+                    vm,
+                    "java.lang.IllegalArgumentException: timeout value is negative",
+                );
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+            }
+            Value::Undef
+        }
         "getenv" => match std::env::var(text(&args)) {
             Ok(v) => Value::str(v),
             Err(_) => Value::Undef,
