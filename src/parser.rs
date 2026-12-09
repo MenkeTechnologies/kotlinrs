@@ -176,12 +176,10 @@ fn invocable(e: &Expr) -> bool {
 /// The coarse type of one function-type parameter: a lone identifier reads as
 /// its named type, anything more (generic, nullable, nested function) is
 /// `Unknown`.
-/// A class-body `val b: T` with no initializer, stored and assigned later by an
-/// `init` block. It starts out holding what the JVM zero-fills a field with:
-/// `null` for a nullable or reference type, `0`, `0.0`, `false` or `\u0000` for
-/// a primitive one.
-fn deferred_prop(p: CtorProp, nullable: bool) -> BodyProp {
-    let init = match p.ty {
+/// What the JVM zero-fills a slot of type `ty` with: `null` for a nullable or
+/// reference type, `0`, `0.0`, `false` or `\u0000` for a primitive one.
+fn zero_fill(ty: Type, nullable: bool) -> Expr {
+    match ty {
         _ if nullable => Expr::Null,
         Type::Int => Expr::Int(0),
         Type::Long => Expr::Long(0),
@@ -190,7 +188,15 @@ fn deferred_prop(p: CtorProp, nullable: bool) -> BodyProp {
         Type::Boolean => Expr::Bool(false),
         Type::Char => Expr::Char(0),
         _ => Expr::Null,
-    };
+    }
+}
+
+/// A class-body `val b: T` with no initializer, stored and assigned later by an
+/// `init` block. It starts out holding what the JVM zero-fills a field with:
+/// `null` for a nullable or reference type, `0`, `0.0`, `false` or `\u0000` for
+/// a primitive one.
+fn deferred_prop(p: CtorProp, nullable: bool) -> BodyProp {
+    let init = zero_fill(p.ty, nullable);
     BodyProp {
         name: p.name,
         ty: p.ty,
@@ -4112,12 +4118,14 @@ impl Parser {
             .at(&Tok::Colon)
             .then(|| self.written_type_at(self.pos + 1).map(|(t, _)| t))
             .flatten();
+        let mut nullable = false;
         let (ty, class, type_args, fn_params, fn_ret, fn_recv) = if self.at(&Tok::Colon) {
             self.advance();
             let before = self.fn_param_types.len();
             let ret_before = self.fn_ret_types.len();
             self.last_fn_recv = None;
             let t = self.type_ref()?;
+            nullable = matches!(self.toks[self.pos - 1].tok, Tok::Question);
             (
                 Some(t.ty),
                 t.class,
@@ -4178,6 +4186,30 @@ impl Parser {
                 lazy: true,
                 delegated: false,
                 written: None,
+                init_written: None,
+            });
+        }
+        // DEFERRED initialization: `val x: Int` with no initializer, assigned
+        // later (`if (c) x = 1 else x = 2`). kotlinc proves every read is
+        // preceded by an assignment and that a `val` is assigned at most once,
+        // so the slot's starting value is never observed by a program it
+        // accepts. It starts zero-filled, as a JVM local of the type would be
+        // verified, and is mutable so the one assignment the `val` gets is not
+        // refused as a reassignment.
+        if let (Some(t), false) = (ty, self.at(&Tok::Assign)) {
+            return Ok(StmtKind::Let {
+                name,
+                ty,
+                class,
+                fn_params,
+                fn_ret,
+                fn_recv,
+                type_args,
+                init: zero_fill(t, nullable),
+                mutable: true,
+                lazy: false,
+                delegated: false,
+                written,
                 init_written: None,
             });
         }

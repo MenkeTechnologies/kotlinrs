@@ -11,6 +11,22 @@ on.
 Earlier rounds are recorded in [README.md](README.md) under
 `[0x06] STATUS & ROADMAP`; this file starts at the round that introduced it.
 
+## Deferred initialization of a local
+
+Measured on `kotlinc` 2.5.0 / JRE 21.0.13.1.
+
+| program | before | reference |
+| --- | --- | --- |
+| `val x: Int; if (c) x = 1 else x = 2; println(x)` | `expected Assign, found If` | `1` |
+| `var x: Int; x = 5; println(x)` | `expected Assign, found Semi` | `5` |
+
+A typed local declared without an initializer starts zero-filled (`0`, `0.0`,
+`false`, `\u0000`, or `null` for a nullable or reference type, as
+`deferred_prop` already did for a class-body `val`) and takes its first value
+from a later assignment, including one per branch of an `if`/`when`/`try`.
+kotlinc's definite-assignment check is what guarantees the zero is never read,
+so a `val` declared this way accepts its one assignment.
+
 ## A member of an implicit receiver beats a top-level function; boxed `-0.0`; `Int.absoluteValue`
 
 Measured on `kotlinc` 2.4.21 / JRE 21.0.13.
